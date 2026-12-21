@@ -17,14 +17,18 @@ const plural = n => {
 };
 const num = n => n.toLocaleString(lang === 'uk' ? 'uk-UA' : 'ru-RU');
 const money = n => `${num(n)} ₴`;
-const price = p => (p.price == null ? t('ask') : money(p.price));
+const priceOf = (p, v) => v?.price ?? p.price;
+const sizeOf = (p, v) => v?.size ?? p.size;
+const price = (p, v) => (priceOf(p, v) == null ? t('ask') : money(priceOf(p, v)));
+const lowest = p => Math.min(...(p.variants || []).map(v => v.price ?? Infinity), p.price ?? Infinity);
+const cardPrice = p => (p.price == null ? t('ask') : lowest(p) < Math.max(p.price, ...(p.variants || []).map(v => v.price ?? 0)) ? t('from', money(lowest(p))) : money(p.price));
 
 /* Корзина: { "id|цвет": количество } */
 function line(key) {
   const [id, v] = key.split('|'), p = byId.get(id);
   if (!p) return null;
   const variant = v && p.variants?.find(x => x.id === v);
-  return { p, img: variant ? variant.img : p.img, color: variant ? variant[lang] : p.color[lang] };
+  return { p, img: variant?.img || p.img, price: priceOf(p, variant), color: variant ? variant[lang] : p.color?.[lang] || '' };
 }
 let cart = {};
 for (const [k, q] of Object.entries(store.get('cart', {}))) if (line(k) && q > 0) cart[k] = Math.min(99, Math.floor(q));
@@ -52,7 +56,7 @@ const card = p => `<li class="card">
     <span class="name">${p.name[lang]}</span>
     <span class="dims">${dims(p)}</span>
   </a>
-  <div class="buy"><b class="${p.price == null ? 'ask' : ''}">${price(p)}</b>
+  <div class="buy"><b class="${p.price == null ? 'ask' : ''}">${cardPrice(p)}</b>
   <button class="btn small" data-add="${p.id}" aria-label="${t('add')}: ${p.name[lang]}">${t('add')}</button></div>
 </li>`;
 const crumbs = list => `<nav class="crumbs" aria-label="${t('path')}"><a href="#/">${t('home')}</a>${list.map(([n, h]) => `<i aria-hidden="true">/</i>${h ? `<a href="${h}">${n}</a>` : `<span aria-current="page">${n}</span>`}`).join('')}</nav>`;
@@ -82,16 +86,17 @@ function shell() {
 
 /* Страницы */
 function home() {
-  const cover = { set: 'bianko', bed: 'neo-160', wardrobe: 'kupe-3', chest: 'neo-8sh', tv: 'neo-tv', table: 'neo-truimo', hall: 'linda-hall', kitchen: 'eko-20' };
+  const cover = Object.fromEntries(TYPES.map(k => [k, COVERS[k] || CATALOG.find(p => p.type === k)?.img]));
+  const cut = new Set(CATALOG.filter(p => p.cut).map(p => p.img));
   const makers = { svit: 'svitText', komp: 'kompText', star: 'starText' };
   const row = (type, title) => `<section class="wrap sec"><div class="sec-head"><h2>${title}</h2><a href="#/catalog?type=${type}">${t('seeAll')}</a></div>
     <ul class="grid">${CATALOG.filter(p => p.type === type).slice(0, 4).map(card).join('')}</ul></section>`;
   return { title: '', html: `
   <section class="wrap"><div class="banner">
     <div class="banner-text"><h1>${t('title')}</h1><p>${t('lead')}</p><a class="btn" href="#/catalog">${t('openCatalog')}</a></div>
-    ${pic('linda1', byId.get('linda1').name[lang], '', true)}
+    ${pic(COVERS.banner, '', '', true)}
   </div></section>
-  <section class="wrap sec"><h2>${t('cats')}</h2><ul class="tiles">${TYPES.map(k => `<li><a href="#/catalog?type=${k}"><span class="ph">${pic(cover[k], '')}</span><b>${tt('T', k)}</b><small>${plural(CATALOG.filter(p => p.type === k).length)}</small></a></li>`).join('')}</ul></section>
+  <section class="wrap sec"><h2>${t('cats')}</h2><ul class="tiles">${TYPES.map(k => `<li><a href="#/catalog?type=${k}"><span class="ph">${pic(cover[k], '', cut.has(cover[k]) ? 'whole' : '')}</span><b>${tt('T', k)}</b><small>${plural(CATALOG.filter(p => p.type === k).length)}</small></a></li>`).join('')}</ul></section>
   ${row('set', t('sets'))}${row('chest', t('chests'))}${row('wardrobe', t('wards'))}
   <section class="wrap sec"><h2>${t('makers')}</h2><ul class="makers">${Object.entries(makers).map(([k, x]) => `<li><h3>${BRANDS[k]}</h3><p>${t(x)}</p><a href="#/catalog?brand=${k}">${plural(CATALOG.filter(p => p.brand === k).length)}</a></li>`).join('')}</ul></section>
   <section class="wrap sec"><h2>${t('how')}</h2><ol class="how"><li>${t('how_1')}</li><li>${t('how_2')}</li><li>${t('how_3')}</li></ol></section>` };
@@ -99,22 +104,24 @@ function home() {
 
 const SORT = { def: 'sDef', cheap: 'sCheap', dear: 'sDear' };
 const plain = s => s.toLowerCase().replace(/ё/g, 'е').replace(/[’ʼ`]/g, "'");
-const haystack = p => plain([p.name.uk, p.name.ru, p.color.uk, p.color.ru, BRANDS[p.brand], ...TEXT.T[p.type], ...TEXT.R[p.room], ...(p.variants || []).flatMap(v => [v.uk, v.ru])].join(' '));
+const hay = new Map(), ALIAS = { svit: 'свит меблив мебели svit mebliv', komp: 'компанит kompanit', star: 'мебель стар меблі mebel star' };
+const haystack = p => hay.get(p) ?? hay.set(p, plain([p.name.uk, p.name.ru, p.color?.uk, p.color?.ru, BRANDS[p.brand], ALIAS[p.brand], ...TEXT.T[p.type], ...TEXT.R[p.room], ...(p.variants || []).flatMap(v => [v.uk, v.ru])].join(' '))).get(p);
 function select(q) {
   const f = {};
   for (const k of ['type', 'brand', 'room', 'tone']) f[k] = (q.get(k) || '').split(',').filter(Boolean);
   const maxP = +q.get('maxp') || 0, maxW = +q.get('maxw') || 0, words = plain(q.get('q') || '').split(/\s+/).filter(Boolean);
   const r = CATALOG.filter(p =>
     (!f.type.length || f.type.includes(p.type)) && (!f.brand.length || f.brand.includes(p.brand)) && (!f.room.length || f.room.includes(p.room)) &&
-    (!f.tone.length || p.tones.some(x => f.tone.includes(x))) && (!maxP || (p.price != null && p.price <= maxP)) && (!maxW || (p.size && p.size.w <= maxW)) &&
+    (!f.tone.length || (p.tones || []).some(x => f.tone.includes(x))) && (!maxP || lowest(p) <= maxP) && (!maxW || (p.size && p.size.w <= maxW)) &&
     words.every(w => haystack(p).includes(w)));
   const dir = { cheap: 1, dear: -1 }[q.get('sort')];
   /* товары без цены всегда в конце */
-  if (dir) r.sort((a, b) => (a.price == null) - (b.price == null) || dir * ((a.price ?? 0) - (b.price ?? 0)));
+  if (dir) r.sort((a, b) => (a.price == null) - (b.price == null) || dir * (lowest(a) - lowest(b)));
   return { r, f };
 }
+const PAGE = 24;
 function catalog(q) {
-  const { r, f } = select(q), one = f.type.length === 1 && TEXT.T[f.type[0]] ? tt('T', f.type[0]) : null, find = q.get('q');
+  const { r, f } = select(q), n = Math.max(PAGE, Math.min(+q.get('n') || PAGE, r.length)), rest = r.length - n, one = f.type.length === 1 && TEXT.T[f.type[0]] ? tt('T', f.type[0]) : null, find = q.get('q');
   const group = (k, g, names) => `<fieldset><legend>${t(k)}</legend>${Object.keys(names).map(v => `<label><input type="checkbox" name="${k}" value="${v}" ${f[k].includes(v) ? 'checked' : ''}><span>${g ? tt(g, v) : names[v]}</span></label>`).join('')}</fieldset>`;
   return { title: find ? t('found', find) : one || t('all'), html: `<div class="wrap page">${crumbs(one ? [[t('catalog'), '#/catalog'], [one]] : [[t('catalog')]])}
   <h1>${find ? t('found', esc(find)) : one || t('all')}</h1>
@@ -125,27 +132,31 @@ function catalog(q) {
     ${group('room', 'R', TEXT.R)}${group('tone', 'C', TEXT.C)}
     <a class="btn ghost" href="#/catalog">${t('reset')}</a></form></details>
   <div><div class="tools"><span role="status">${plural(r.length)}</span><label>${t('sort')} <select id="sort" name="sort">${Object.entries(SORT).map(([k, x]) => `<option value="${k}" ${q.get('sort') === k ? 'selected' : ''}>${t(x)}</option>`).join('')}</select></label></div>
-  ${r.length ? `<ul class="grid three">${r.map(card).join('')}</ul>` : `<div class="empty"><h2>${t('empty')}</h2><p>${t('emptyText')}</p><a class="btn" href="#/catalog">${t('reset')}</a></div>`}
+  ${r.length ? `<ul class="grid three">${r.slice(0, n).map(card).join('')}</ul>${rest > 0 ? `<div class="more"><p class="muted">${t('shown', `${n} / ${r.length}`)}</p><button class="btn ghost" id="more">${t('showMore', Math.min(PAGE, rest))}</button></div>` : ''}` : `<div class="empty"><h2>${t('empty')}</h2><p>${t('emptyText')}</p><a class="btn" href="#/catalog">${t('reset')}</a></div>`}
   </div></div></div>` };
 }
 
 function product(id, q) {
   const p = byId.get(id);
   if (!p) return missing();
-  const v = p.variants?.find(x => x.id === q.get('color')) || p.variants?.[0], key = keyOf(p, v?.id), img = v ? v.img : p.img;
-  const spec = [[t('brand'), BRANDS[p.brand]], [t('color'), v ? v[lang] : p.color[lang]]];
-  if (p.size) spec.push([t('w'), `${num(p.size.w)} ${t('cm')}`], [t('h'), `${num(p.size.h)} ${t('cm')}`], [t(p.type === 'bed' ? 'len' : 'd'), `${num(p.size.d)} ${t('cm')}`]);
+  const v = p.variants?.find(x => x.id === q.get('color')) || p.variants?.[0], key = keyOf(p, v?.id), size = sizeOf(p, v);
+  /* фото: сначала выбранный цвет, потом остальные снимки модели */
+  const shots = [...new Set([v?.img, ...p.photos].filter(Boolean))], at = Math.min(Math.max(0, (+q.get('photo') || 1) - 1), shots.length - 1), img = shots[at];
+  const spec = [[t('brand'), BRANDS[p.brand]], ...(v || p.color?.[lang] ? [[t(v?.kind === 's' ? 'variant' : 'color'), v ? v[lang] : p.color[lang]]] : [])];
+  if (size) spec.push([t('w'), `${num(size.w)} ${t('cm')}`], [t('h'), `${num(size.h)} ${t('cm')}`], [t(p.type === 'bed' ? 'len' : 'd'), `${num(size.d)} ${t('cm')}`]);
   if (p.weight) spec.push([t('weight'), `${num(p.weight)} ${t('kg')}`]);
-  if (p.colorCount) spec.push([t('colorsAll'), p.colorCount]);
-  const same = [...CATALOG.filter(x => x.type === p.type && x !== p), ...CATALOG.filter(x => x.room === p.room && x.type !== p.type)].slice(0, 4);
+  /* похожие: та же категория, начиная с соседей этого товара */
+  const near = CATALOG.filter(x => x.type === p.type), i = near.indexOf(p), same = [...near.slice(i + 1), ...near.slice(0, i)].slice(0, 4);
   return { title: p.name[lang], html: `<div class="wrap page">${crumbs([[t('catalog'), '#/catalog'], [tt('T', p.type), `#/catalog?type=${p.type}`], [p.name[lang]]])}
-  <div class="product"><a class="big ${p.cut ? 'white' : ''}" href="img/${img}.webp" target="_blank" rel="noopener" aria-label="${t('enlarge')}">${pic(img, p.name[lang], '', true)}</a>
+  <div class="product"><div class="gallery"><a class="big" href="img/${img}.webp" target="_blank" rel="noopener" aria-label="${t('enlarge')}">${pic(img, p.name[lang], '', true)}</a>
+    ${shots.length > 1 ? `<div class="thumbs" role="group" aria-label="${t('photos')}">${shots.map((s, j) => `<button data-photo="${j + 1}" aria-label="${t('photoN', j + 1)}" aria-pressed="${j === at}">${pic(s, '')}</button>`).join('')}</div>` : ''}
+    ${p.yt ? `<a class="btn ghost" href="https://www.youtube.com/watch?v=${p.yt}" target="_blank" rel="noopener">${t('video')}</a>` : ''}</div>
   <div class="about"><a class="maker" href="#/catalog?brand=${p.brand}">${BRANDS[p.brand]}</a><h1>${p.name[lang]}</h1>
-    <p class="price ${p.price == null ? 'ask' : ''}">${price(p)}</p>
-    ${p.variants ? `<fieldset class="colors"><legend>${t('color')}: <b>${v[lang]}</b></legend><div>${p.variants.map(x => `<label title="${x[lang]}"><input type="radio" name="variant" value="${x.id}" ${x === v ? 'checked' : ''}><span style="--c:${x.hex}"></span><em>${x[lang]}</em></label>`).join('')}</div></fieldset>` : ''}
+    <p class="price ${p.price == null ? 'ask' : ''}">${price(p, v)}</p>
+    ${p.variants ? `<fieldset class="colors"><legend>${t(p.variants.some(x => x.kind === 's') ? 'variant' : 'color')}</legend><div>${p.variants.map(x => `<label><input type="radio" name="variant" value="${x.id}" ${x === v ? 'checked' : ''}><span>${x[lang]}</span></label>`).join('')}</div></fieldset>` : ''}
     <button class="btn wide" data-add="${p.id}" data-variant="${v?.id || ''}">${t('add')}</button>
     ${cart[key] ? `<a class="btn ghost wide" href="#/cart">${t('inCart')}: ${cart[key]}</a>` : ''}
-    ${p.note[lang] ? `<h2>${t('inside')}</h2><p>${p.note[lang]}</p>` : ''}
+    ${p.note?.[lang] ? `<h2>${t('inside')}</h2><p>${p.note[lang]}</p>` : ''}
     <h2>${t('specs')}</h2><dl>${spec.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>
     <p class="muted">${t('priceNote')}</p></div></div>
   <section class="sec"><h2>${t('similar')}</h2><ul class="grid">${same.map(card).join('')}</ul></section></div>` };
@@ -153,20 +164,21 @@ function product(id, q) {
 
 function totals() {
   let sum = 0, ask = 0;
-  for (const [k, q] of Object.entries(cart)) { const { p } = line(k); if (p.price == null) ask += q; else sum += p.price * q; }
+  for (const [k, q] of Object.entries(cart)) { const { price: c } = line(k); if (c == null) ask += q; else sum += c * q; }
   return !sum ? t('ask') : money(sum) + (ask ? ' ' + t('plusAsk', ask) : '');
 }
 let draft = {};
+const link = k => { const [id, v] = k.split('|'); return `#/p/${id}${v ? `?color=${v}` : ''}`; };
 function cartPage() {
   const keys = Object.keys(cart);
   if (!keys.length) return { title: t('cart'), html: `<div class="wrap page">${crumbs([[t('cart')]])}<div class="empty"><h1>${t('cartEmpty')}</h1><p>${t('cartEmptyText')}</p><a class="btn" href="#/catalog">${t('openCatalog')}</a></div></div>` };
   const field = (n, label, type, ac) => `<p class="field"><label for="f-${n}">${label}</label><input id="f-${n}" name="${n}" type="${type}" autocomplete="${ac}" value="${esc(draft[n] || '')}" aria-describedby="e-${n}"><span class="err" id="e-${n}"></span></p>`;
   return { title: t('cart'), html: `<div class="wrap page">${crumbs([[t('cart')]])}<h1>${t('cart')}</h1><div class="cart">
-  <ul class="lines">${keys.map(k => { const { p, img, color } = line(k), q = cart[k], n = p.name[lang]; return `<li>
-    <a class="ph" href="#/p/${p.id}" tabindex="-1" aria-hidden="true">${pic(img, '', p.cut ? 'whole' : '')}</a>
-    <div class="what"><a href="#/p/${p.id}">${n}</a><small>${BRANDS[p.brand]}, ${color}</small><button class="link" data-remove="${k}" aria-label="${t('remove')}: ${n}">${t('remove')}</button></div>
+  <ul class="lines">${keys.map(k => { const { p, img, color, price: c } = line(k), q = cart[k], n = p.name[lang]; return `<li>
+    <a class="ph" href="${link(k)}" tabindex="-1" aria-hidden="true">${pic(img, '', p.cut ? 'whole' : '')}</a>
+    <div class="what"><a href="${link(k)}">${n}</a><small>${[BRANDS[p.brand], color].filter(Boolean).join(', ')}</small><button class="link" data-remove="${k}" aria-label="${t('remove')}: ${n}">${t('remove')}</button></div>
     <div class="qty" role="group" aria-label="${t('qty')}"><button data-step="-1" data-key="${k}" aria-label="${t('less', n)}">−</button><output>${q}</output><button data-step="1" data-key="${k}" aria-label="${t('more', n)}">+</button></div>
-    <b class="sum">${p.price == null ? t('ask') : money(p.price * q)}</b></li>`; }).join('')}</ul>
+    <b class="sum">${c == null ? t('ask') : money(c * q)}</b></li>`; }).join('')}</ul>
   <form class="checkout" id="order" novalidate><h2>${t('order')}</h2>
     ${field('name', t('fName'), 'text', 'name')}${field('phone', t('fPhone'), 'tel', 'tel')}${field('city', t('fCity'), 'text', 'address-level2')}
     <p class="field"><label for="f-how">${t('fHow')}</label><select id="f-how" name="how">${['how1', 'how2', 'how3'].map(k => `<option value="${k}" ${draft.how === k ? 'selected' : ''}>${t(k)}</option>`).join('')}</select></p>
@@ -175,7 +187,7 @@ function cartPage() {
     <button class="btn wide">${t('submit')}</button></form></div></div>` };
 }
 function orderText() {
-  return [t('orderHead'), '', ...Object.entries(cart).map(([k, q]) => { const { p, color } = line(k); return `${q} × ${p.name[lang]} (${BRANDS[p.brand]}, ${color}): ${p.price == null ? t('ask') : money(p.price * q)}`; }), '',
+  return [t('orderHead'), '', ...Object.entries(cart).map(([k, q]) => { const { p, color, price: c } = line(k); return `${q} × ${p.name[lang]} (${[BRANDS[p.brand], color].filter(Boolean).join(', ')}): ${c == null ? t('ask') : money(c * q)}`; }), '',
     `${t('total')}: ${totals()}`, '', `${t('fName')}: ${draft.name}`, `${t('fPhone')}: ${draft.phone}`, `${t('fCity')}: ${draft.city}`, `${t('fHow')}: ${t(draft.how)}`, ...(draft.note ? [draft.note] : [])].join('\n');
 }
 let ordered = false;
@@ -232,6 +244,12 @@ document.addEventListener('click', e => {
   else if (b.dataset.step) {
     const { key, step } = b.dataset; setQty(key, cart[key] + +step); render();
     ($(`[data-key="${CSS.escape(key)}"][data-step="${step}"]`) || $('#main')).focus({ preventScroll: true });
+  } else if (b.dataset.photo) {
+    const { path, q } = where(); q.set('photo', b.dataset.photo); history.replaceState(null, '', `#${path}?${q}`); render();
+    $(`[data-photo="${b.dataset.photo}"]`).focus({ preventScroll: true });
+  } else if (b.id === 'more') {
+    const { path, q } = where(), n = $('.grid.three').children.length; q.set('n', n + PAGE); history.replaceState(null, '', `#${path}?${q}`.replace(/%2C/g, ',')); render();
+    $('.grid.three').children[n].querySelector('a').focus({ preventScroll: true });
   } else if (b.id === 'copy') {
     (navigator.clipboard?.writeText($('#text').textContent) ?? Promise.reject()).then(() => toast(t('copied')), () => toast(t('copyFail')));
   }
